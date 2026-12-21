@@ -1,11 +1,80 @@
+env:
+  JAVA_PATH: $$QDB_CICD_AGENT_JAVA_PATH
+  JAVA_HOME: $$QDB_CICD_AGENT_JAVA_HOME
+
 steps:
-  - label: ":pipeline: Generate pipeline"
-    key: "pipeline"
-    agents:
-      queue: "default-debian-amd64"
+  - step_id: build
+    label: Build
+    matrix:
+      setup:
+        platform:
+          [
+            freebsd-amd64-haswell,
+            linux-amd64-core2,
+            windows-amd64-core2,
+            macos-aarch64,
+          ]
+        build_type: [Release]
+      adjustments:
+        # The QuasarDB toolchain for Linux is the builder image; the other
+        # platforms build on the agent itself.
+        - with: { os: linux }
+          container:
+            image: bureau14/builder:rhel7
+            volumes: ["/var/lib/ccache:/var/lib/ccache"]
     env:
-      BUILDKITE_PIPELINE_VENV: "/tmp/kafka-connect-qdb-buildkite-venv"
+      CMAKE_BUILD_TYPE: "{{matrix.build_type}}"
+    timeout_in_minutes: 20
     commands:
-      - 'python3 -m venv "$$BUILDKITE_PIPELINE_VENV"'
-      - '"$$BUILDKITE_PIPELINE_VENV/bin/python" -m pip install -r .buildkite/requirements.txt'
-      - '"$$BUILDKITE_PIPELINE_VENV/bin/python" .buildkite/pipeline.py | buildkite-agent pipeline upload'
+      - echo "+++ Install JNI artifacts"
+      - bash scripts/cicd/install-jni.sh
+      - echo "+++ Start Services"
+      - bash scripts/tests/setup/start-services.sh
+      - echo "+++ Run Tests"
+      - bash scripts/cicd/test.sh
+      - echo "+++ Package"
+      - bash scripts/cicd/package.sh
+    plugins:
+      - bureau14/qdb-artifacts#master:
+          download:
+            clean: true
+            projects:
+              - project_id: quasardb-build
+                step: build
+                output-dir: qdb
+                extract: true
+                files:
+                  - "*-c-api.tar.zst!*"
+                  - "*-server.tar.zst!*"
+                  - "*-utils.tar.zst!*"
+              - project_id: qdb-api-jni
+                step: build
+                output-dir: jni
+                extract: false
+                variant: linux-core2-release
+                files: ["jni-*.jar"]
+              - project_id: qdb-api-jni
+                step: build
+                output-dir: jni
+                extract: false
+                variant: freebsd-core2-release
+                files: ["jni-*.jar"]
+              - project_id: qdb-api-jni
+                step: build
+                output-dir: jni
+                extract: false
+                variant: macos-aarch64-release
+                files: ["jni-*.jar"]
+              - project_id: qdb-api-jni
+                step: build
+                output-dir: jni
+                extract: false
+                variant: windows-core2-release
+                files: ["jni-*.jar"]
+          upload:
+            files: ["target/*.jar"]
+            base_dir: target
+          promote: {}
+      - bureau14/qdb-test-report#master:
+          job:
+            junit_input_path: "target/surefire-reports/TEST-*.xml"
